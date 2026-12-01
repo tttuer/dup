@@ -9,19 +9,23 @@ from infra.db_models.group import Group
 
 class IGroupRepository(metaclass=ABCMeta):
     @abstractmethod
-    async def save(self, group: GroupVo):
+    async def save(self, group: GroupVo, session=None):
         raise NotImplementedError
 
     @abstractmethod
-    async def find_by_id(self, id: str) -> Group:
+    async def find_by_id(self, id: str, session=None) -> Group:
         raise NotImplementedError
 
     @abstractmethod
-    async def find(self, *filters: Any) -> List[Group]:
+    async def find(self, *filters: Any, session=None) -> List[Group]:
         raise NotImplementedError
 
     @abstractmethod
-    async def find_by_name_and_company(self, name: str, company: Company) -> Group:
+    async def change_tree(self, company: Company, operation):
+        raise NotImplementedError
+
+    @abstractmethod
+    async def find_one(self, filters: dict, session):
         raise NotImplementedError
 
     @abstractmethod
