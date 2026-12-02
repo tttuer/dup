@@ -112,6 +112,7 @@ async def find_files(
     return await file_service.find_many(
         is_locked=is_locked,
         roles=current_user.roles,
+        user_id=current_user.id,
         group_id=group_id,
         search=search,
         search_option=search_option,

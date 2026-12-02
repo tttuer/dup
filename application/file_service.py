@@ -15,6 +15,7 @@ from domain.repository.group_repo import IGroupRepository
 from domain.repository.user_repo import IUserRepository
 from domain.responses.file_response import FileResponse, FileListResponse
 from infra.db_models.file import File as FileDocument
+from infra.db_models.group import Group as GroupDocument
 from utils.pdf import Pdf
 from common.exceptions import ValidationError
 from utils.time import get_utc_now_naive
@@ -75,6 +76,7 @@ class FileService(BaseService[File]):
         self,
         is_locked: bool,
         roles: list[Role],
+        user_id: str,
         group_id: Optional[str],
         search: Optional[str] = None,
         search_option: Optional[str] = None,
@@ -93,6 +95,17 @@ class FileService(BaseService[File]):
         filters.extend(self._build_base_filters(is_locked, company, type, group_id))
         filters.extend(self._build_date_filters(start_at, end_at))
         filters.extend(self._build_role_filters(roles))
+        if type == Type.EXTRA and Role.ADMIN not in roles:
+            group_filters = [
+                In(GroupDocument.auth_users, [user_id]),
+                GroupDocument.company == company,
+            ]
+            if group_id:
+                group_filters.append(GroupDocument.id == group_id)
+            groups = await self.group_repo.find(*group_filters)
+            if not groups:
+                return 0, 0, []
+            filters.append(In(FileDocument.group_id, [group.id for group in groups]))
 
         total_count, files = (
             await self.file_repo.find_many(

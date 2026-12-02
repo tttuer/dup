@@ -11,4 +11,5 @@ class Group:
     name: str
     company: Optional[Company] = None
     auth_users: Optional[list[str]] = None
+    parent_id: str | None = None
     last_file_changed_at: Optional[datetime] = None

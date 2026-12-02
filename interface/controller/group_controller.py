@@ -3,7 +3,6 @@ from typing import Annotated, Optional
 from dependency_injector.wiring import inject, Provide
 from fastapi import (
     APIRouter,
-    HTTPException,
     status,
     Depends,
     Form,
@@ -11,7 +10,7 @@ from fastapi import (
 from pydantic import BaseModel
 
 from application.group_service import GroupService
-from common.auth import CurrentUser, Role
+from common.auth import CurrentUser
 from common.auth import get_current_user
 from containers import Container
 from domain.file import Company
@@ -23,8 +22,12 @@ router = APIRouter(prefix="/groups", tags=["groups"])
 class CreateGroupBody(BaseModel):
     name: str
     company: Company
+    parent_id: str | None = None
 
 
+class UpdateFolderBody(BaseModel):
+    name: str | None = None
+    parent_id: str | None = None
 
 
 class GroupGrantBody(BaseModel):
@@ -53,6 +56,7 @@ async def create_group(
     group = await group_service.save(
         name=group_body.name,
         company=group_body.company,
+        parent_id=group_body.parent_id,
         user_id=current_user.id,
         roles=current_user.roles,
     )
@@ -67,7 +71,7 @@ async def find(
     group_service: GroupService = Depends(Provide[Container.group_service]),
 ) -> GroupResponse:
 
-    return await group_service.find_by_id(id)
+    return await group_service.find_by_id(id, current_user.id, current_user.roles)
 
 
 @router.get("")
@@ -117,11 +121,20 @@ async def update_group(
     group_service: GroupService = Depends(Provide[Container.group_service]),
 ) -> GroupResponse:
 
-    group = await group_service.update(
-        id=id,
-        name=name,
+    return await group_service.update(id, current_user.id, current_user.roles, {"name": name})
+
+
+@router.patch("/{id}/folder")
+@inject
+async def update_folder(
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    id: str,
+    group_body: UpdateFolderBody,
+    group_service: GroupService = Depends(Provide[Container.group_service]),
+) -> GroupResponse:
+    return await group_service.update(
+        id, current_user.id, current_user.roles, group_body.model_dump(exclude_unset=True)
     )
-    return group
 
 
 @router.patch("/{id}")
