@@ -2,6 +2,7 @@ import gzip
 import io
 import json
 import asyncio
+import re
 from time import perf_counter
 from utils.wehago_email_auth import email_auth_session
 from datetime import datetime
@@ -189,14 +190,10 @@ class Whg:
         return True
     
 
-    async def _complete_email_auth(self, page: Page):
-        """로그인 결과 화면을 확인하고 필요한 경우 텔레그램 답장을 기다린다."""
-        email_button = page.get_by_text("이메일 인증", exact=True)
-        email_heading = page.get_by_text("이메일 인증 로그인", exact=True)
-        main = page.locator(".snbnext")
-        duplicate = page.locator(".duplicate_login")
-        waits = [asyncio.create_task(locator.first.wait_for(state="visible", timeout=20000))
-                 for locator in (main, duplicate, email_button, email_heading)]
+    @staticmethod
+    async def _wait_for_any_visible(*locators, timeout=15000):
+        waits = [asyncio.create_task(locator.first.wait_for(state="visible", timeout=timeout))
+                 for locator in locators]
         try:
             done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
             await next(iter(done))
@@ -204,20 +201,39 @@ class Whg:
             for task in waits:
                 task.cancel()
             await asyncio.gather(*waits, return_exceptions=True)
+
+    async def _complete_email_auth(self, page: Page):
+        """로그인 결과 화면을 확인하고 필요한 경우 텔레그램 답장을 기다린다."""
+        email_button = page.get_by_text("이메일 인증", exact=True)
+        email_heading = page.get_by_text(re.compile(
+            r"^(이메일 인증 로그인|이메일로 받은 인증코드를 입력해 주세요)$"
+        ))
+        send_button = page.get_by_role("button", name="인증코드 발송", exact=True)
+        inputs = page.locator('input:visible:not([type="hidden"])')
+        main = page.locator(".snbnext")
+        duplicate = page.locator(".duplicate_login")
+        await self._wait_for_any_visible(
+            main, duplicate, email_button, email_heading, send_button, timeout=20000
+        )
         if await duplicate.is_visible():
             await self._handle_duplicate_login(page)
             return
         if await main.is_visible():
             return
         async with email_auth_session() as auth:
-            if not await email_heading.is_visible():
-                # 발송 전에 새 메일의 시작 지점을 기록해 이전 번호를 사용하지 않는다.
+            # 이메일 선택 즉시 발송되는 구 화면도 있으므로 선택 전에 준비한다.
+            if not await email_heading.is_visible() or await send_button.is_visible():
                 await auth.prepare_mailbox()
-                await email_button.first.click()
-            await email_heading.wait_for(state="visible", timeout=15000)
+            if not await email_heading.is_visible():
+                if not await send_button.is_visible():
+                    await email_button.first.click()
+            # 화면이 바뀌는 동안 발송 버튼 또는 코드 입력칸이 나타날 때까지 기다린다.
+            await self._wait_for_any_visible(send_button, inputs)
+            if await send_button.is_visible():
+                await send_button.click()
+            await inputs.first.wait_for(state="visible", timeout=15000)
             code = await auth.wait_for_code()
             try:
-                inputs = page.locator('input:visible:not([type="hidden"])')
                 count = await inputs.count()
                 if count == 6:
                     for index, digit in enumerate(code):
@@ -226,7 +242,7 @@ class Whg:
                     await inputs.fill(code)
                 else:
                     raise LoginError("이메일 인증 번호 입력칸을 확인할 수 없습니다.", status_code=502)
-                await page.get_by_role("button", name="인증", exact=True).click()
+                await page.get_by_role("button", name=re.compile(r"^인증(하기)?$")).click()
                 await self._handle_duplicate_login(page)
                 await main.wait_for(state="visible", timeout=15000)
             except Exception:
