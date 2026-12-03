@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import unittest
 from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -84,7 +85,7 @@ class TelegramEmailAuthTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
-    def page(self, *, logged_in=False, email_open=False, count=6):
+    def page(self, *, logged_in=False, email_open=False, count=6, needs_send=False):
         page = MagicMock()
         main = MagicMock(first=MagicMock(wait_for=AsyncMock()))
         main.is_visible = AsyncMock(return_value=logged_in)
@@ -96,6 +97,7 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         heading.is_visible = AsyncMock(return_value=email_open)
         heading.wait_for = AsyncMock()
         fields = MagicMock()
+        fields.first.wait_for = AsyncMock()
         fields.count = AsyncMock(return_value=count)
         fields.fill = AsyncMock()
         digits = [MagicMock(fill=AsyncMock()) for _ in range(6)]
@@ -105,7 +107,12 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
             'input:visible:not([type="hidden"])': fields,
         }[selector]
         page.get_by_text.side_effect = lambda text, **_: button if text == "이메일 인증" else heading
-        page.get_by_role.return_value.click = AsyncMock()
+        send = MagicMock()
+        send.first.wait_for = AsyncMock()
+        send.is_visible = AsyncMock(return_value=needs_send)
+        send.click = AsyncMock()
+        verify = MagicMock(click=AsyncMock())
+        page.get_by_role.side_effect = lambda role, **kwargs: send if kwargs.get("name") == "인증코드 발송" else verify
         return page, digits, button, fields
 
     async def test_existing_login_does_not_request_telegram(self):
@@ -139,12 +146,37 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         button.first.click.assert_awaited_once()
         for digit, value in zip(digits, "012345"):
             digit.fill.assert_awaited_once_with(value)
-        page.get_by_role.return_value.click.assert_awaited_once()
+        page.get_by_role("button", name=re.compile(r"^인증(하기)?$")).click.assert_awaited_once()
         self.assertIn("완료", auth.notify.await_args.args[0])
+
+    async def test_new_email_screen_sends_before_waiting_for_code(self):
+        for email_open in (False, True):
+            with self.subTest(email_open=email_open):
+                page, digits, _, fields = self.page(email_open=email_open, needs_send=True)
+                send = page.get_by_role("button", name="인증코드 발송", exact=True)
+                auth = MagicMock(prepare_mailbox=AsyncMock(), wait_for_code=AsyncMock(return_value="012345"), notify=AsyncMock())
+                order = MagicMock()
+                order.attach_mock(auth.prepare_mailbox, "prepare")
+                order.attach_mock(send.click, "send")
+                order.attach_mock(fields.first.wait_for, "inputs_ready")
+                order.attach_mock(auth.wait_for_code, "read")
+                session = MagicMock()
+                session.__aenter__ = AsyncMock(return_value=auth)
+                session.__aexit__ = AsyncMock(return_value=False)
+                with patch("utils.whg.email_auth_session", return_value=session), \
+                     patch.object(Whg, "_handle_duplicate_login", new=AsyncMock()):
+                    await Whg()._complete_email_auth(page)
+                names = [call[0] for call in order.mock_calls]
+                self.assertLess(names.index("prepare"), names.index("send"))
+                self.assertLess(names.index("send"), len(names) - 1)
+                self.assertEqual(names[-2:], ["inputs_ready", "read"])
+                send.click.assert_awaited_once()
+                for digit, value in zip(digits, "012345"):
+                    digit.fill.assert_awaited_once_with(value)
 
     async def test_failed_verification_reports_failure(self):
         page, _, _, _ = self.page(email_open=True)
-        page.get_by_role.return_value.click.side_effect = RuntimeError("실패")
+        page.get_by_role("button", name=re.compile(r"^인증(하기)?$")).click.side_effect = RuntimeError("실패")
         auth = MagicMock(prepare_mailbox=AsyncMock(), wait_for_code=AsyncMock(return_value="012345"), notify=AsyncMock())
         session = MagicMock()
         session.__aenter__ = AsyncMock(return_value=auth)
