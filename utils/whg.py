@@ -233,6 +233,7 @@ class Whg:
                 await send_button.click()
             await inputs.first.wait_for(state="visible", timeout=15000)
             code = await auth.wait_for_code()
+            stage = "인증번호 입력"
             try:
                 count = await inputs.count()
                 if count == 6:
@@ -242,11 +243,17 @@ class Whg:
                     await inputs.fill(code)
                 else:
                     raise LoginError("이메일 인증 번호 입력칸을 확인할 수 없습니다.", status_code=502)
+                stage = "인증하기 버튼 클릭"
                 await page.get_by_role("button", name=re.compile(r"^인증(하기)?$")).click()
-                await self._handle_duplicate_login(page)
-                await main.wait_for(state="visible", timeout=15000)
-            except Exception:
-                await auth.notify("❌ 위하고 이메일 인증에 실패했습니다. 번호가 틀렸거나 만료되었을 수 있습니다. 동기화를 다시 시작해주세요.")
+                stage = "인증 후 화면 확인"
+                await self._wait_for_any_visible(main, duplicate, timeout=20000)
+                if await duplicate.is_visible():
+                    stage = "중복 로그인 확인 후 메인 화면 대기"
+                    await self._handle_duplicate_login(page)
+                    await main.wait_for(state="visible", timeout=15000)
+            except Exception as error:
+                logger.warning("위하고 이메일 인증 실패 단계 [%s] (%s)", stage, type(error).__name__)
+                await auth.notify(f"❌ 위하고 이메일 인증에 실패했습니다. 실패 단계는 '{stage}'입니다. 동기화를 다시 시작해주세요.")
                 raise LoginError("이메일 인증에 실패했습니다. 동기화를 다시 시작해주세요.", status_code=422) from None
             finally:
                 code = None
