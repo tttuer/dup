@@ -203,6 +203,11 @@ class Whg:
             await asyncio.gather(*waits, return_exceptions=True)
 
     @staticmethod
+    def _duplicate_dialog(page: Page):
+        dialog = page.get_by_role("alertdialog", name="중복 로그인", exact=True)
+        return dialog.or_(page.locator(".duplicate_login:visible")).first
+
+    @staticmethod
     async def _auth_screen(page: Page):
         # 화면 원문과 인증번호는 브라우저 밖으로 보내지 않는다.
         return await page.evaluate("""() => {
@@ -211,7 +216,7 @@ class Whg:
                 .some(element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
             const states = {
                 '메인': visible('.snbnext'),
-                '중복로그인': visible('.duplicate_login'),
+                '중복로그인': visible('.duplicate_login') || text.includes('중복 로그인'),
                 '팝업': visible('[role="dialog"], [role="alert"], dialog[open]'),
                 '이메일인증': text.includes('이메일로 받은 인증코드') || text.includes('인증코드 재발송'),
                 '번호오류문구': /일치하지 않|올바르지 않|잘못된 인증|틀렸/.test(text),
@@ -230,7 +235,7 @@ class Whg:
         send_button = page.get_by_role("button", name="인증코드 발송", exact=True)
         inputs = page.locator('input:visible:not([type="hidden"])')
         main = page.locator(".snbnext")
-        duplicate = page.locator(".duplicate_login")
+        duplicate = self._duplicate_dialog(page)
         await self._wait_for_any_visible(
             main, duplicate, email_button, email_heading, send_button, timeout=20000
         )
@@ -275,8 +280,9 @@ class Whg:
                 stage = "인증 후 화면 확인"
                 await self._wait_for_any_visible(main, duplicate, timeout=20000)
                 if await duplicate.is_visible():
-                    stage = "중복 로그인 확인 후 메인 화면 대기"
+                    stage = "중복 로그인 확인 버튼 클릭"
                     await self._handle_duplicate_login(page)
+                    stage = "중복 로그인 확인 후 메인 화면 대기"
                     await main.wait_for(state="visible", timeout=15000)
             except Exception as error:
                 elapsed = perf_counter() - started
@@ -321,23 +327,15 @@ class Whg:
         except OSError:
             return compressed_body.decode("utf-8")
 
-    async def _handle_duplicate_login(self, page: Page) -> bool:
-        """중복 로그인 팝업 처리"""
-        try:
-            duplicate_login_div = page.locator(".duplicate_login")
-            await duplicate_login_div.wait_for(state="visible", timeout=5000)
-            
-            logger.info("중복 로그인 팝업 발견. 확인 버튼을 클릭합니다.")
-            await duplicate_login_div.locator("button").nth(1).click()
-        except PlaywrightTimeoutError:
-            logger.info("중복 로그인 팝업이 나타나지 않았습니다.")
-        except Exception as e:
-            logger.info(f"중복 로그인 팝업 처리 중 예외: {e}")
-        return True
+    async def _handle_duplicate_login(self, page: Page):
+        dialog = self._duplicate_dialog(page)
+        await dialog.get_by_role("button", name="확인", exact=True).click(timeout=5000)
+        logger.info("중복 로그인 팝업에서 확인을 눌렀습니다.")
     
     async def _select_company_and_navigate(self, page: Page, company: Company) -> bool:
         """회사 선택 및 메인 페이지 네비게이션"""
-        await self._handle_duplicate_login(page)
+        if await self._duplicate_dialog(page).is_visible():
+            await self._handle_duplicate_login(page)
         
         try:
             await page.locator(".snbnext").wait_for(state="visible", timeout=10000)

@@ -105,7 +105,7 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         digits = [MagicMock(fill=AsyncMock()) for _ in range(6)]
         fields.nth.side_effect = lambda i: digits[i]
         page.locator.side_effect = lambda selector: {
-            ".snbnext": main, ".duplicate_login": duplicate,
+            ".snbnext": main, ".duplicate_login:visible": duplicate,
             'input:visible:not([type="hidden"])': fields,
         }[selector]
         page.get_by_text.side_effect = lambda text, **_: button if text == "이메일 인증" else heading
@@ -114,7 +114,14 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         send.is_visible = AsyncMock(return_value=needs_send)
         send.click = AsyncMock()
         verify = MagicMock(click=AsyncMock())
-        page.get_by_role.side_effect = lambda role, **kwargs: send if kwargs.get("name") == "인증코드 발송" else verify
+        dialog = MagicMock()
+        dialog.or_.return_value.first = duplicate
+        def by_role(role, **kwargs):
+            if role == "alertdialog":
+                self.assertEqual(kwargs, {"name": "중복 로그인", "exact": True})
+                return dialog
+            return send if kwargs.get("name") == "인증코드 발송" else verify
+        page.get_by_role.side_effect = by_role
         return page, digits, button, fields
 
     async def test_existing_login_does_not_request_telegram(self):
@@ -131,10 +138,21 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_popup_is_still_handled(self):
         page, _, _, _ = self.page(logged_in=False)
-        page.locator(".duplicate_login").is_visible.return_value = True
+        page.locator(".duplicate_login:visible").is_visible.return_value = True
         with patch.object(Whg, "_handle_duplicate_login", new=AsyncMock()) as handle:
             await Whg()._complete_email_auth(page)
         handle.assert_awaited_once_with(page)
+
+    async def test_duplicate_popup_after_email_uses_confirm_button(self):
+        page, _, _, _ = self.page()
+        dialog = page.locator(".duplicate_login:visible")
+        dialog.is_visible.side_effect = [False, True]
+        dialog.get_by_role.return_value.click = AsyncMock()
+        with patch("utils.whg.email_auth_session") as session:
+            session.return_value.__aenter__.return_value.wait_for_code.return_value = "012345"
+            await Whg()._complete_email_auth(page)
+        dialog.get_by_role.assert_called_once_with("button", name="확인", exact=True)
+        dialog.get_by_role.return_value.click.assert_awaited_once()
 
     async def test_email_button_then_six_digits_then_verification(self):
         page, digits, button, _ = self.page()
@@ -143,8 +161,9 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         session.__aenter__ = AsyncMock(return_value=auth)
         session.__aexit__ = AsyncMock(return_value=False)
         with patch("utils.whg.email_auth_session", return_value=session), \
-             patch.object(Whg, "_handle_duplicate_login", new=AsyncMock()):
+             patch.object(Whg, "_handle_duplicate_login", new=AsyncMock()) as handle:
             await Whg()._complete_email_auth(page)
+        handle.assert_not_awaited()
         button.first.click.assert_awaited_once()
         for digit, value in zip(digits, "012345"):
             digit.fill.assert_awaited_once_with(value)
