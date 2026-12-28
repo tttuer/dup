@@ -202,6 +202,25 @@ class Whg:
                 task.cancel()
             await asyncio.gather(*waits, return_exceptions=True)
 
+    @staticmethod
+    async def _auth_screen(page: Page):
+        # 화면 원문과 인증번호는 브라우저 밖으로 보내지 않는다.
+        return await page.evaluate("""() => {
+            const text = document.body.innerText;
+            const visible = selector => [...document.querySelectorAll(selector)]
+                .some(element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+            const states = {
+                '메인': visible('.snbnext'),
+                '중복로그인': visible('.duplicate_login'),
+                '팝업': visible('[role="dialog"], [role="alert"], dialog[open]'),
+                '이메일인증': text.includes('이메일로 받은 인증코드') || text.includes('인증코드 재발송'),
+                '번호오류문구': /일치하지 않|올바르지 않|잘못된 인증|틀렸/.test(text),
+                '만료문구': /만료되|시간이 초과/.test(text),
+                '로그인폼': visible('#inputPw'),
+            };
+            return Object.keys(states).filter(key => states[key]).join(',') || '미확인';
+        }""")
+
     async def _complete_email_auth(self, page: Page):
         """로그인 결과 화면을 확인하고 필요한 경우 텔레그램 답장을 기다린다."""
         email_button = page.get_by_text("이메일 인증", exact=True)
@@ -234,6 +253,9 @@ class Whg:
             await inputs.first.wait_for(state="visible", timeout=15000)
             code = await auth.wait_for_code()
             stage = "인증번호 입력"
+            started = perf_counter()
+            matched = None
+            count = None
             try:
                 count = await inputs.count()
                 if count == 6:
@@ -243,6 +265,11 @@ class Whg:
                     await inputs.fill(code)
                 else:
                     raise LoginError("이메일 인증 번호 입력칸을 확인할 수 없습니다.", status_code=502)
+                matched = await inputs.evaluate_all(
+                    "(fields, code) => fields.map(field => field.value).join('') === code", code
+                )
+                if not matched:
+                    raise ValueError("인증번호 입력값 불일치")
                 stage = "인증하기 버튼 클릭"
                 await page.get_by_role("button", name=re.compile(r"^인증(하기)?$")).click()
                 stage = "인증 후 화면 확인"
@@ -252,11 +279,21 @@ class Whg:
                     await self._handle_duplicate_login(page)
                     await main.wait_for(state="visible", timeout=15000)
             except Exception as error:
-                logger.warning("위하고 이메일 인증 실패 단계 [%s] (%s)", stage, type(error).__name__)
+                elapsed = perf_counter() - started
+                try:
+                    screen = await asyncio.wait_for(self._auth_screen(page), timeout=2)
+                except Exception:
+                    screen = "화면 조회 실패"
+                logger.warning(
+                    "위하고 이메일 인증 실패 | 단계=%s | 입력칸=%s | 입력일치=%s | 화면=%s | 번호수신후=%.2f초 | 오류=%s",
+                    stage, count, matched, screen, elapsed, type(error).__name__,
+                )
                 await auth.notify(f"❌ 위하고 이메일 인증에 실패했습니다. 실패 단계는 '{stage}'입니다. 동기화를 다시 시작해주세요.")
                 raise LoginError("이메일 인증에 실패했습니다. 동기화를 다시 시작해주세요.", status_code=422) from None
             finally:
                 code = None
+            logger.info("위하고 이메일 인증 성공 | 입력칸=%s | 입력일치=%s | 번호수신후=%.2f초",
+                        count, matched, perf_counter() - started)
             await auth.notify("✅ 위하고 이메일 인증을 완료했습니다. 전표 동기화를 계속합니다.")
 
     async def _process_login_response(self, login_response: Response) -> bool:

@@ -100,6 +100,8 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
         fields.first.wait_for = AsyncMock()
         fields.count = AsyncMock(return_value=count)
         fields.fill = AsyncMock()
+        fields.evaluate_all = AsyncMock(return_value=True)
+        page.evaluate = AsyncMock(return_value="이메일인증,번호오류문구")
         digits = [MagicMock(fill=AsyncMock()) for _ in range(6)]
         fields.nth.side_effect = lambda i: digits[i]
         page.locator.side_effect = lambda selector: {
@@ -173,6 +175,20 @@ class LoginEmailAuthTest(unittest.IsolatedAsyncioTestCase):
                 send.click.assert_awaited_once()
                 for digit, value in zip(digits, "012345"):
                     digit.fill.assert_awaited_once_with(value)
+
+    async def test_input_mismatch_logs_only_status_and_stops_before_submit(self):
+        page, _, _, fields = self.page(email_open=True)
+        fields.evaluate_all.return_value = False
+        with patch("utils.whg.email_auth_session") as session, self.assertLogs("dup", "WARNING") as logs:
+            auth = session.return_value.__aenter__.return_value
+            auth.wait_for_code.return_value = "012345"
+            with self.assertRaises(LoginError):
+                await Whg()._complete_email_auth(page)
+        page.get_by_role("button", name="인증하기").click.assert_not_awaited()
+        output = " ".join(logs.output)
+        self.assertIn("입력일치=False", output)
+        self.assertIn("화면=이메일인증,번호오류문구", output)
+        self.assertNotIn("012345", output)
 
     async def test_failed_verification_reports_failure(self):
         page, _, _, _ = self.page(email_open=True)
